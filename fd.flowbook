@@ -491,13 +491,13 @@ flows:
       comment: ''
   - id: label-smoke-search
     type: comment
-    name: Run sample file search in doc directory
+    name: Verify the built binary finds the man page
     properties:
-      comment: Run sample file search in doc directory
+      comment: Verify the built binary finds the man page
   - id: smoke-search
     type: run-command
     properties:
-      command: '"${BinaryPath}" --type f fd.1 doc'
+      command: '"${BinaryPath}" --has-results --type f "^fd\.1$" doc'
 - id: package
   name: Package release archive
   description: Generate shell completions, stage release files natively, create a platform archive (.zip on Windows, .tar.gz on Linux), write SHA-256 checksums, and verify them.

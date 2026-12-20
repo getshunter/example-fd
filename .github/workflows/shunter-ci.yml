@@ -46,7 +46,7 @@ jobs:
           version: '0.9.0.1483'
           file: fd.flowbook
           flow: main
-          vars: |
+          variables: |
             Target=${{ matrix.target }}
           artifact-name: fd-${{ matrix.slug }}.html
           test-report-name: ${{ matrix.label }} — Tests
