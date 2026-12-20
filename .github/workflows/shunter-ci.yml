@@ -23,12 +23,10 @@ jobs:
             slug: linux-x64
             os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
-            shell: bash
           - label: Windows x86_64 (MSVC)
             slug: windows-x64
             os: windows-2022
             target: x86_64-pc-windows-msvc
-            shell: pwsh
 
     steps:
       - uses: actions/checkout@v4
@@ -53,6 +51,6 @@ jobs:
 
       - name: Shunter HTML report
         if: always() && steps.shunter.outputs.report-url != ''
-        shell: ${{ matrix.shell }}
+        shell: bash
         run: |
           echo "Open Shunter HTML report: ${{ steps.shunter.outputs.report-url }}"
