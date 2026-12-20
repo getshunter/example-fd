@@ -1,0 +1,883 @@
+variables:
+- group: Tools
+  values:
+  - name: Cargo
+    value: $settings{tools.cargo:-cargo}
+  - name: Rustc
+    value: $settings{tools.rustc:-rustc}
+  - name: Rustup
+    value: $settings{tools.rustup:-rustup}
+- group: Build
+  values:
+  - name: Target
+    value: ''
+  - name: Profile
+    value: release
+  - name: RunChecks
+    value: 'true'
+  - name: PackageRelease
+    value: 'true'
+- group: Metadata
+  values:
+  - name: CrateVersion
+    value: ''
+    mutable: true
+  - name: RustcVersionInfo
+    value: ''
+    mutable: true
+  - name: EffectiveTarget
+    value: ''
+    mutable: true
+  - name: ExeSuffix
+    value: ''
+    mutable: true
+  - name: BinaryPath
+    value: ''
+    mutable: true
+  - name: ArchiveName
+    value: ''
+    mutable: true
+  - name: ArchiveFile
+    value: ''
+    mutable: true
+  - name: BinaryVersionOutput
+    value: ''
+    mutable: true
+flows:
+- id: main
+  name: Check, build, test, and package fd
+  description: Resolve crate metadata from Cargo.toml, run rustfmt and clippy checks in parallel, build and test fd, smoke-test the built binary, and package a checksummed release archive.
+  working-directory: ${FlowbookDir}
+  tasks:
+  - id: label-metadata
+    type: comment
+    name: Resolve crate metadata and target paths
+    properties:
+      comment: Resolve crate metadata and target paths
+  - id: run-metadata
+    type: run-flow
+    properties:
+      flow: metadata
+  - id: spacer-before-checks
+    type: comment
+    properties:
+      comment: ''
+  - id: label-checks
+    type: comment
+    name: Run formatting and Clippy checks when enabled
+    properties:
+      comment: Run formatting and Clippy checks when enabled
+  - id: if-checks
+    type: if
+    properties:
+      mode: Compare
+      left: ${RunChecks}
+      operator: IsTrue
+    children:
+    - id: label-run-checks
+      type: comment
+      name: Run rustfmt and Clippy
+      properties:
+        comment: Run rustfmt and Clippy
+    - id: run-checks
+      type: run-flow
+      properties:
+        flow: checks
+  - id: spacer-before-build
+    type: comment
+    properties:
+      comment: ''
+  - id: label-build
+    type: comment
+    name: Build fd binary
+    properties:
+      comment: Build fd binary
+  - id: run-build
+    type: run-flow
+    properties:
+      flow: build
+  - id: spacer-before-test
+    type: comment
+    properties:
+      comment: ''
+  - id: label-test
+    type: comment
+    name: Run Cargo test suite
+    properties:
+      comment: Run Cargo test suite
+  - id: run-test
+    type: run-flow
+    properties:
+      flow: test
+  - id: spacer-before-smoke
+    type: comment
+    properties:
+      comment: ''
+  - id: label-smoke
+    type: comment
+    name: Smoke-test the built fd binary
+    properties:
+      comment: Smoke-test the built fd binary
+  - id: run-smoke
+    type: run-flow
+    properties:
+      flow: smoke-test
+  - id: spacer-before-package
+    type: comment
+    properties:
+      comment: ''
+  - id: label-package
+    type: comment
+    name: Stage release archive and verify checksums when enabled
+    properties:
+      comment: Stage release archive and verify checksums when enabled
+  - id: if-package
+    type: if
+    properties:
+      mode: Compare
+      left: ${PackageRelease}
+      operator: IsTrue
+    children:
+    - id: label-run-package
+      type: comment
+      name: Package release archive
+      properties:
+        comment: Package release archive
+    - id: run-package
+      type: run-flow
+      properties:
+        flow: package
+- id: metadata
+  name: Resolve crate metadata
+  description: Read package.version from Cargo.toml natively with read-data-value and derive the active Rust target triple, binary path, and archive naming.
+  working-directory: ${FlowbookDir}
+  tasks:
+  - id: label-read-version
+    type: comment
+    name: Read crate version from Cargo.toml
+    properties:
+      comment: Read crate version from Cargo.toml
+      description: Replaces the upstream cargo metadata + jq step with Shunter's native TOML read-data-value task.
+  - id: read-version
+    type: read-data-value
+    properties:
+      file-path: ${FlowbookDir}/Cargo.toml
+      path: package.version
+      output-variable: CrateVersion
+  - id: spacer-before-target
+    type: comment
+    properties:
+      comment: ''
+  - id: label-resolve-target
+    type: comment
+    name: Determine effective Rust target triple
+    properties:
+      comment: Determine effective Rust target triple
+  - id: if-target-empty
+    type: if
+    properties:
+      mode: Compare
+      left: ${Target}
+      operator: Empty
+    children:
+    - id: label-query-rustc
+      type: comment
+      name: Query host target triple from rustc
+      properties:
+        comment: Query host target triple from rustc
+    - id: query-rustc
+      type: run-command
+      properties:
+        command: ${Rustc} -vV
+        captured-output-variable: RustcVersionInfo
+    - id: spacer-before-extract-host
+      type: comment
+      properties:
+        comment: ''
+    - id: label-extract-host
+      type: comment
+      name: Extract host triple from rustc output
+      properties:
+        comment: Extract host triple from rustc output
+    - id: extract-host
+      type: extract-text
+      properties:
+        text: ${RustcVersionInfo}
+        pattern: 'host: (\S+)'
+        capture-group: 1
+        output-variable: EffectiveTarget
+  - id: else-target-specified
+    type: else
+    children:
+    - id: label-use-explicit-target
+      type: comment
+      name: Use explicitly configured target triple
+      properties:
+        comment: Use explicitly configured target triple
+    - id: use-explicit-target
+      type: set-variable
+      properties:
+        variable-name: EffectiveTarget
+        variable-value: ${Target}
+  - id: spacer-before-exe-suffix
+    type: comment
+    properties:
+      comment: ''
+  - id: label-exe-suffix
+    type: comment
+    name: Determine executable file extension
+    properties:
+      comment: Determine executable file extension
+  - id: if-windows
+    type: if
+    properties:
+      mode: Compare
+      left: ${CurrentPlatform}
+      operator: Equals
+      right: Windows
+    children:
+    - id: label-set-exe
+      type: comment
+      name: Use .exe suffix on Windows
+      properties:
+        comment: Use .exe suffix on Windows
+    - id: set-exe
+      type: set-variable
+      properties:
+        variable-name: ExeSuffix
+        variable-value: .exe
+  - id: else-posix
+    type: else
+    children:
+    - id: label-clear-exe
+      type: comment
+      name: Use no executable suffix on POSIX platforms
+      properties:
+        comment: Use no executable suffix on POSIX platforms
+    - id: clear-exe
+      type: set-variable
+      properties:
+        variable-name: ExeSuffix
+        variable-value: ''
+  - id: spacer-before-binary-path
+    type: comment
+    properties:
+      comment: ''
+  - id: label-binary-path
+    type: comment
+    name: Compute built binary path
+    properties:
+      comment: Compute built binary path
+  - id: if-default-target-path
+    type: if
+    properties:
+      mode: Compare
+      left: ${Target}
+      operator: Empty
+    children:
+    - id: label-set-default-bin
+      type: comment
+      name: Set default target binary path
+      properties:
+        comment: Set default target binary path
+    - id: set-default-bin
+      type: set-variable
+      properties:
+        variable-name: BinaryPath
+        variable-value: ${FlowbookDir}/target/${Profile}/fd${ExeSuffix}
+  - id: else-explicit-target-path
+    type: else
+    children:
+    - id: label-set-target-bin
+      type: comment
+      name: Set cross-target binary path
+      properties:
+        comment: Set cross-target binary path
+    - id: set-target-bin
+      type: set-variable
+      properties:
+        variable-name: BinaryPath
+        variable-value: ${FlowbookDir}/target/${Target}/${Profile}/fd${ExeSuffix}
+  - id: spacer-before-archive-name
+    type: comment
+    properties:
+      comment: ''
+  - id: label-archive-name
+    type: comment
+    name: Compute release archive stem
+    properties:
+      comment: Compute release archive stem
+  - id: set-archive-name
+    type: set-variable
+    properties:
+      variable-name: ArchiveName
+      variable-value: fd-v${CrateVersion}-${EffectiveTarget}
+- id: checks
+  name: Code quality checks
+  description: Run rustfmt on all platforms and Clippy on Linux (matching upstream CICD.yml where lint_check targets Ubuntu) with fail-fast disabled when both run concurrently.
+  working-directory: ${FlowbookDir}
+  tasks:
+  - id: label-checks-platform
+    type: comment
+    name: Run rustfmt and (on Linux) Clippy
+    properties:
+      comment: Run rustfmt and (on Linux) Clippy
+      description: Upstream CICD.yml runs lint_check on ubuntu-latest only; on Windows, Unix-only test helpers trigger dead_code under -Dwarnings.
+  - id: if-windows-checks
+    type: if
+    properties:
+      mode: Compare
+      left: ${CurrentPlatform}
+      operator: Equals
+      right: Windows
+    children:
+    - id: label-fmt-windows
+      type: comment
+      name: Verify Rust formatting with rustfmt
+      properties:
+        comment: Verify Rust formatting with rustfmt
+    - id: cargo-fmt-windows
+      type: run-command
+      properties:
+        command: ${Cargo} fmt -- --check
+  - id: else-linux-checks
+    type: else
+    children:
+    - id: label-parallel-checks
+      type: comment
+      name: Run rustfmt and Clippy concurrently
+      properties:
+        comment: Run rustfmt and Clippy concurrently
+        description: Matches upstream ensure_cargo_fmt and lint_check jobs, running both checks in parallel without stopping on the first failure.
+    - id: parallel-checks
+      type: parallel
+      properties:
+        max-parallel: 2
+        fail-fast: false
+      children:
+      - id: cargo-fmt
+        type: run-command
+        properties:
+          command: ${Cargo} fmt -- --check
+      - id: cargo-clippy
+        type: run-command
+        properties:
+          command: ${Cargo} clippy --all-targets --all-features -- -Dwarnings
+- id: build
+  name: Build fd
+  description: Compile fd with Cargo using the locked dependency graph and verify the output binary exists.
+  working-directory: ${FlowbookDir}
+  tasks:
+  - id: label-cargo-build
+    type: comment
+    name: Compile fd with Cargo
+    properties:
+      comment: Compile fd with Cargo
+  - id: if-build-default
+    type: if
+    properties:
+      mode: Compare
+      left: ${Target}
+      operator: Empty
+    children:
+    - id: label-build-host
+      type: comment
+      name: Build for host target
+      properties:
+        comment: Build for host target
+    - id: build-host
+      type: run-command
+      properties:
+        command: ${Cargo} build --locked --profile ${Profile}
+  - id: else-build-target
+    type: else
+    children:
+    - id: label-build-target
+      type: comment
+      name: Build for explicit target triple
+      properties:
+        comment: Build for explicit target triple
+    - id: build-target
+      type: run-command
+      properties:
+        command: ${Cargo} build --locked --profile ${Profile} --target ${Target}
+  - id: spacer-before-verify-bin
+    type: comment
+    properties:
+      comment: ''
+  - id: label-verify-bin
+    type: comment
+    name: Verify compiled fd binary exists
+    properties:
+      comment: Verify compiled fd binary exists
+  - id: verify-bin
+    type: check-file-directory
+    properties:
+      path: ${BinaryPath}
+      kind: File
+- id: test
+  name: Run tests
+  description: Execute the Cargo test suite with --locked.
+  working-directory: ${FlowbookDir}
+  tasks:
+  - id: label-cargo-test
+    type: comment
+    name: Run Cargo unit and integration tests
+    properties:
+      comment: Run Cargo unit and integration tests
+  - id: if-test-default
+    type: if
+    properties:
+      mode: Compare
+      left: ${Target}
+      operator: Empty
+    children:
+    - id: label-test-host
+      type: comment
+      name: Run tests for host target
+      properties:
+        comment: Run tests for host target
+    - id: test-host
+      type: run-command
+      properties:
+        command: ${Cargo} test --locked
+  - id: else-test-target
+    type: else
+    children:
+    - id: label-test-target
+      type: comment
+      name: Run tests for explicit target triple
+      properties:
+        comment: Run tests for explicit target triple
+    - id: test-target
+      type: run-command
+      properties:
+        command: ${Cargo} test --locked --target ${Target}
+- id: smoke-test
+  name: Smoke-test binary
+  description: Execute the built fd binary to verify its reported version matches Cargo.toml and that basic file discovery works.
+  working-directory: ${FlowbookDir}
+  tasks:
+  - id: label-run-version
+    type: comment
+    name: Query built binary version
+    properties:
+      comment: Query built binary version
+  - id: run-version
+    type: run-command
+    properties:
+      command: '"${BinaryPath}" --version'
+      captured-output-variable: BinaryVersionOutput
+  - id: spacer-before-check-version
+    type: comment
+    properties:
+      comment: ''
+  - id: label-check-version
+    type: comment
+    name: Verify binary version matches Cargo.toml
+    properties:
+      comment: Verify binary version matches Cargo.toml
+  - id: check-version
+    type: fail-if
+    properties:
+      mode: Compare
+      left: ${BinaryVersionOutput}
+      operator: NotContains
+      right: ${CrateVersion}
+      message: 'Built fd binary reported "${BinaryVersionOutput}" instead of version ${CrateVersion}.'
+  - id: spacer-before-smoke-search
+    type: comment
+    properties:
+      comment: ''
+  - id: label-smoke-search
+    type: comment
+    name: Run sample file search in doc directory
+    properties:
+      comment: Run sample file search in doc directory
+  - id: smoke-search
+    type: run-command
+    properties:
+      command: '"${BinaryPath}" --type f fd.1 doc'
+- id: package
+  name: Package release archive
+  description: Generate shell completions, stage release files natively, create a platform archive (.zip on Windows, .tar.gz on Linux), write SHA-256 checksums, and verify them.
+  working-directory: ${FlowbookDir}
+  tasks:
+  - id: label-clean-staging
+    type: comment
+    name: Clean previous package staging directory
+    properties:
+      comment: Clean previous package staging directory
+  - id: clean-staging
+    type: delete-directory
+    properties:
+      directory: ${FlowbookDir}/.shunter/package
+      delete-tree: true
+      fail-if-directory-doesnt-exist: false
+      allow-delete-unversioned-files-in-repo: true
+  - id: spacer-before-create-staging
+    type: comment
+    properties:
+      comment: ''
+  - id: label-create-staging
+    type: comment
+    name: Create staging and autocomplete directories
+    properties:
+      comment: Create staging and autocomplete directories
+  - id: create-staging
+    type: create-directory
+    properties:
+      directory: ${FlowbookDir}/.shunter/package/${ArchiveName}/autocomplete
+  - id: spacer-before-completions
+    type: comment
+    properties:
+      comment: ''
+  - id: label-gen-completions
+    type: comment
+    name: Generate bash, fish, and PowerShell completions
+    properties:
+      comment: Generate bash, fish, and PowerShell completions
+      description: Replaces GNU make completions by invoking the built fd binary directly.
+  - id: gen-bash-completion
+    type: run-command
+    properties:
+      command: '"${BinaryPath}" --gen-completions bash > "${FlowbookDir}/.shunter/package/${ArchiveName}/autocomplete/fd.bash"'
+  - id: spacer-before-fish
+    type: comment
+    properties:
+      comment: ''
+  - id: label-gen-fish
+    type: comment
+    name: Generate fish completion script
+    properties:
+      comment: Generate fish completion script
+  - id: gen-fish-completion
+    type: run-command
+    properties:
+      command: '"${BinaryPath}" --gen-completions fish > "${FlowbookDir}/.shunter/package/${ArchiveName}/autocomplete/fd.fish"'
+  - id: spacer-before-ps1
+    type: comment
+    properties:
+      comment: ''
+  - id: label-gen-ps1
+    type: comment
+    name: Generate PowerShell completion script
+    properties:
+      comment: Generate PowerShell completion script
+  - id: gen-ps1-completion
+    type: run-command
+    properties:
+      command: '"${BinaryPath}" --gen-completions powershell > "${FlowbookDir}/.shunter/package/${ArchiveName}/autocomplete/_fd.ps1"'
+  - id: spacer-before-copy-contrib
+    type: comment
+    properties:
+      comment: ''
+  - id: label-copy-contrib
+    type: comment
+    name: Copy static completion scripts from contrib
+    properties:
+      comment: Copy static completion scripts from contrib
+  - id: copy-contrib
+    type: copy-files
+    properties:
+      from-path: ${FlowbookDir}/contrib/completion/*
+      to-path: ${FlowbookDir}/.shunter/package/${ArchiveName}/autocomplete
+  - id: spacer-before-copy-bin
+    type: comment
+    properties:
+      comment: ''
+  - id: label-copy-bin
+    type: comment
+    name: Copy fd binary into staging directory
+    properties:
+      comment: Copy fd binary into staging directory
+  - id: copy-bin
+    type: copy-files
+    properties:
+      from-path: ${BinaryPath}
+      to-path: ${FlowbookDir}/.shunter/package/${ArchiveName}
+  - id: spacer-before-copy-docs
+    type: comment
+    properties:
+      comment: ''
+  - id: label-copy-docs
+    type: comment
+    name: Copy README, licenses, changelog, and man page
+    properties:
+      comment: Copy README, licenses, changelog, and man page
+  - id: copy-readme
+    type: copy-files
+    properties:
+      from-path: ${FlowbookDir}/README.md
+      to-path: ${FlowbookDir}/.shunter/package/${ArchiveName}
+  - id: spacer-before-copy-licenses
+    type: comment
+    properties:
+      comment: ''
+  - id: label-copy-licenses
+    type: comment
+    name: Copy MIT and Apache licenses
+    properties:
+      comment: Copy MIT and Apache licenses
+  - id: copy-licenses
+    type: copy-files
+    properties:
+      from-path: ${FlowbookDir}/LICENSE-*
+      to-path: ${FlowbookDir}/.shunter/package/${ArchiveName}
+  - id: spacer-before-copy-changelog
+    type: comment
+    properties:
+      comment: ''
+  - id: label-copy-changelog
+    type: comment
+    name: Copy CHANGELOG.md and man page
+    properties:
+      comment: Copy CHANGELOG.md and man page
+  - id: copy-changelog
+    type: copy-files
+    properties:
+      from-path: ${FlowbookDir}/CHANGELOG.md
+      to-path: ${FlowbookDir}/.shunter/package/${ArchiveName}
+  - id: spacer-before-copy-man
+    type: comment
+    properties:
+      comment: ''
+  - id: label-copy-man
+    type: comment
+    name: Copy fd.1 man page
+    properties:
+      comment: Copy fd.1 man page
+  - id: copy-man
+    type: copy-files
+    properties:
+      from-path: ${FlowbookDir}/doc/fd.1
+      to-path: ${FlowbookDir}/.shunter/package/${ArchiveName}
+  - id: spacer-before-archive
+    type: comment
+    properties:
+      comment: ''
+  - id: label-create-archive
+    type: comment
+    name: Create platform release archive
+    properties:
+      comment: Create platform release archive
+      description: Replaces scripts/create-archive.sh with Shunter's native create-archive task (.zip on Windows, .tar.gz on Linux).
+  - id: if-archive-windows
+    type: if
+    properties:
+      mode: Compare
+      left: ${CurrentPlatform}
+      operator: Equals
+      right: Windows
+    children:
+    - id: label-set-zip-name
+      type: comment
+      name: Set Windows ZIP archive filename
+      properties:
+        comment: Set Windows ZIP archive filename
+    - id: set-zip-name
+      type: set-variable
+      properties:
+        variable-name: ArchiveFile
+        variable-value: ${ArchiveName}.zip
+    - id: spacer-before-zip
+      type: comment
+      properties:
+        comment: ''
+    - id: label-create-zip
+      type: comment
+      name: Create Windows ZIP archive
+      properties:
+        comment: Create Windows ZIP archive
+    - id: create-zip
+      type: create-archive
+      properties:
+        source: ${FlowbookDir}/.shunter/package/${ArchiveName}
+        destination: ${FlowbookDir}/.shunter/package/${ArchiveFile}
+        overwrite: true
+  - id: else-archive-posix
+    type: else
+    children:
+    - id: label-set-tgz-name
+      type: comment
+      name: Set Linux tar.gz archive filename
+      properties:
+        comment: Set Linux tar.gz archive filename
+    - id: set-tgz-name
+      type: set-variable
+      properties:
+        variable-name: ArchiveFile
+        variable-value: ${ArchiveName}.tar.gz
+    - id: spacer-before-tgz
+      type: comment
+      properties:
+        comment: ''
+    - id: label-create-tgz
+      type: comment
+      name: Create Linux tar.gz archive
+      properties:
+        comment: Create Linux tar.gz archive
+    - id: create-tgz
+      type: create-archive
+      properties:
+        source: ${FlowbookDir}/.shunter/package/${ArchiveName}
+        destination: ${FlowbookDir}/.shunter/package/${ArchiveFile}
+        overwrite: true
+  - id: spacer-before-checksums
+    type: comment
+    properties:
+      comment: ''
+  - id: label-write-checksums
+    type: comment
+    name: Write SHA-256 checksums for release archive
+    properties:
+      comment: Write SHA-256 checksums for release archive
+  - id: write-checksums
+    type: write-checksums
+    properties:
+      pattern: ${ArchiveFile}
+      base-directory: ${FlowbookDir}/.shunter/package
+      destination: ${FlowbookDir}/.shunter/package/SHA256SUMS.txt
+      overwrite: true
+  - id: spacer-before-verify-checksums
+    type: comment
+    properties:
+      comment: ''
+  - id: label-verify-checksums
+    type: comment
+    name: Verify generated SHA-256 checksums
+    properties:
+      comment: Verify generated SHA-256 checksums
+  - id: verify-checksums
+    type: verify-checksums
+    properties:
+      checksum-file: ${FlowbookDir}/.shunter/package/SHA256SUMS.txt
+      base-directory: ${FlowbookDir}/.shunter/package
+  - id: spacer-before-publish
+    type: comment
+    properties:
+      comment: ''
+  - id: label-publish-artifacts
+    type: comment
+    name: Publish release archive and checksums
+    properties:
+      comment: Publish release archive and checksums
+  - id: publish-archive
+    type: publish-artifact
+    properties:
+      source: ${FlowbookDir}/.shunter/package/${ArchiveFile}
+      name: fd-release-archive
+  - id: spacer-before-publish-sums
+    type: comment
+    properties:
+      comment: ''
+  - id: label-publish-sums
+    type: comment
+    name: Publish SHA-256 checksum file
+    properties:
+      comment: Publish SHA-256 checksum file
+  - id: publish-sums
+    type: publish-artifact
+    properties:
+      source: ${FlowbookDir}/.shunter/package/SHA256SUMS.txt
+      name: fd-sha256-checksums
+- id: local-build
+  name: Local check, build, test, and package
+  section: Local Development
+  description: Locate Cargo and Rustc (including ~/.cargo/bin), add them to PATH for this run, and call the standard main CI Flow.
+  working-directory: ${FlowbookDir}
+  tasks:
+  - id: label-find-cargo
+    type: comment
+    name: Locate Cargo and add it to PATH
+    properties:
+      comment: Locate Cargo and add it to PATH
+  - id: find-cargo
+    type: find-tool
+    properties:
+      tool: ${Cargo}
+      add-to-path: true
+      search-paths: |-
+        $env{USERPROFILE}/.cargo/bin
+        $env{HOME}/.cargo/bin
+  - id: spacer-before-run-main
+    type: comment
+    properties:
+      comment: ''
+  - id: label-run-main
+    type: comment
+    name: Run standard main Flow
+    properties:
+      comment: Run standard main Flow
+  - id: run-main
+    type: run-flow
+    properties:
+      flow: main
+- id: check-dev-env
+  name: Check local dev environment
+  section: Local Development
+  description: Verify that Cargo, Rustc, and Rustup are available and report all missing tools in one run.
+  working-directory: ${FlowbookDir}
+  tasks:
+  - id: label-check-cargo
+    type: comment
+    name: Check Cargo installation
+    properties:
+      comment: Check Cargo installation
+  - id: check-cargo
+    type: find-tool
+    properties:
+      tool: ${Cargo}
+      on-failure: ContinueAndFail
+      search-paths: |-
+        $env{USERPROFILE}/.cargo/bin
+        $env{HOME}/.cargo/bin
+  - id: spacer-before-check-rustc
+    type: comment
+    properties:
+      comment: ''
+  - id: label-check-rustc
+    type: comment
+    name: Check Rustc installation
+    properties:
+      comment: Check Rustc installation
+  - id: check-rustc
+    type: find-tool
+    properties:
+      tool: ${Rustc}
+      on-failure: ContinueAndFail
+      search-paths: |-
+        $env{USERPROFILE}/.cargo/bin
+        $env{HOME}/.cargo/bin
+  - id: spacer-before-check-rustup
+    type: comment
+    properties:
+      comment: ''
+  - id: label-check-rustup
+    type: comment
+    name: Check Rustup installation
+    properties:
+      comment: Check Rustup installation
+  - id: check-rustup
+    type: find-tool
+    properties:
+      tool: ${Rustup}
+      on-failure: ContinueAndFail
+      search-paths: |-
+        $env{USERPROFILE}/.cargo/bin
+        $env{HOME}/.cargo/bin
+  - id: spacer-before-check-manifest
+    type: comment
+    properties:
+      comment: ''
+  - id: label-check-manifest
+    type: comment
+    name: Verify Cargo.toml exists
+    properties:
+      comment: Verify Cargo.toml exists
+  - id: check-manifest
+    type: check-file-directory
+    properties:
+      path: ${FlowbookDir}/Cargo.toml
+      kind: File
+      on-failure: ContinueAndFail
